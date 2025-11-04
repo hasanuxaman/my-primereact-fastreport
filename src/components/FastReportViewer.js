@@ -13,7 +13,8 @@ import {
   Star,
   Zap,
   Shield,
-  BarChart3
+  BarChart3,
+  FileText as PdfIcon
 } from 'lucide-react';
 
 export default function FastReportViewer() {
@@ -25,6 +26,9 @@ export default function FastReportViewer() {
   const [activeTab, setActiveTab] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [pdfUrl, setPdfUrl] = useState('');
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [error, setError] = useState('');
 
   const [parameters, setParameters] = useState({
     startDate: '',
@@ -32,15 +36,16 @@ export default function FastReportViewer() {
     department: ''
   });
 
-  const API_BASE_URL = 'https://localhost:7061/api/Reports';
+  const API_BASE_URL = 'https://localhost:7061/api';
 
+  // Updated reports to match your API format
   const availableReports = [
-    { id: 'employee-list', name: 'Employee List', icon: Users, category: 'HR', featured: true },
-    { id: 'sales', name: 'Sales Report', icon: BarChart3, category: 'Sales', featured: true },
-    { id: 'inventory-status', name: 'Inventory Status', icon: Settings, category: 'Operations' },
-    { id: 'financial-summary', name: 'Financial Summary', icon: Calendar, category: 'Finance', featured: true },
-    { id: 'performance-metrics', name: 'Performance Metrics', icon: Zap, category: 'Analytics' },
-    { id: 'compliance-report', name: 'Compliance Report', icon: Shield, category: 'Legal' }
+    { id: 'employee-list', name: 'Employee List', apiName: 'Employee List', icon: Users, category: 'HR', featured: true },
+    { id: 'sales', name: 'Sales Report', apiName: 'Sales', icon: BarChart3, category: 'Sales', featured: true },
+    { id: 'inventory-status', name: 'Inventory Status', apiName: 'Inventory Status', icon: Settings, category: 'Operations' },
+    { id: 'financial-summary', name: 'Financial Summary', apiName: 'Financial Summary', icon: Calendar, category: 'Finance', featured: true },
+    { id: 'performance-metrics', name: 'Performance Metrics', apiName: 'Performance Metrics', icon: Zap, category: 'Analytics' },
+    { id: 'compliance-report', name: 'Compliance Report', apiName: 'Compliance Report', icon: Shield, category: 'Legal' }
   ];
 
   // Filter reports based on search and active tab
@@ -66,7 +71,7 @@ export default function FastReportViewer() {
 
   // Add to recent reports when previewing
   useEffect(() => {
-    if (previewHtml && selectedReport) {
+    if ((previewHtml || pdfUrl) && selectedReport) {
       const report = availableReports.find(r => r.id === selectedReport);
       if (report) {
         setRecentReports(prev => {
@@ -75,109 +80,188 @@ export default function FastReportViewer() {
         });
       }
     }
-  }, [previewHtml, selectedReport]);
+  }, [previewHtml, pdfUrl, selectedReport]);
 
-  const handlePreview = async () => {
+  // Clean up PDF URL when component unmounts
+  useEffect(() => {
+    return () => {
+      if (pdfUrl) {
+        URL.revokeObjectURL(pdfUrl);
+      }
+    };
+  }, [pdfUrl]);
+
+  const getApiReportName = (reportId) => {
+    const report = availableReports.find(r => r.id === reportId);
+    return report ? report.apiName : reportId;
+  };
+
+  const handleApiCall = async (endpoint, options = {}) => {
     if (!selectedReport) {
-      alert('Please select a report');
-      return;
+      throw new Error('Please select a report first');
     }
 
-    setPreviewLoading(true);
+    const apiReportName = getApiReportName(selectedReport);
+    
     try {
       const queryParams = new URLSearchParams({
-        reportName: selectedReport,
+        reportName: apiReportName,
         ...(parameters.startDate && { startDate: parameters.startDate }),
         ...(parameters.endDate && { endDate: parameters.endDate }),
         ...(parameters.department && { department: parameters.department })
       });
 
-      const response = await fetch(
-        `${API_BASE_URL}/preview?${queryParams}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-          }
-        }
-      );
+      const url = `${API_BASE_URL}${endpoint}?${queryParams}`;
+      console.log('API Call:', url);
+      
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          'Accept': 'application/json',
+          ...options.headers,
+        },
+        mode: 'cors',
+        credentials: 'include'
+      });
 
+      console.log('Response status:', response.status);
+      
       if (!response.ok) {
-        throw new Error(`Failed to preview report: ${response.statusText}`);
+        let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
+        try {
+          const errorText = await response.text();
+          if (errorText) errorMessage += ` - ${errorText}`;
+        } catch (e) {
+          // Ignore if we can't read error text
+        }
+        throw new Error(errorMessage);
       }
 
-      const html = await response.text();
-      setPreviewHtml(html);
+      return response;
     } catch (error) {
-      console.error('Error:', error);
-      alert(`Failed to preview report: ${error.message}`);
+      console.error('API Call Failed:', error);
+      if (error.name === 'TypeError' && error.message.includes('Failed to fetch')) {
+        throw new Error('Cannot connect to server. Please check if the API is running and CORS is configured.');
+      }
+      throw error;
+    }
+  };
+
+  const handlePreview = async () => {
+    setError('');
+    setPreviewLoading(true);
+    try {
+      const response = await handleApiCall('/Reports/generate-html');
+      
+      // Check content type to handle different responses
+      const contentType = response.headers.get('content-type');
+      console.log('Content-Type:', contentType);
+      
+      if (contentType && contentType.includes('application/json')) {
+        const data = await response.json();
+        console.log('JSON Response:', data);
+        throw new Error('Unexpected JSON response. Expected HTML content.');
+      }
+      
+      const html = await response.text();
+      console.log('HTML Preview received, length:', html.length);
+      
+      if (!html || html.trim().length === 0) {
+        throw new Error('Received empty response from server');
+      }
+      
+      setPreviewHtml(html);
+      setPdfUrl('');
+    } catch (error) {
+      console.error('Preview Error:', error);
+      setError(`Preview failed: ${error.message}`);
     } finally {
       setPreviewLoading(false);
     }
   };
 
   const handleGenerateHtml = async () => {
-    if (!selectedReport) {
-      alert('Please select a report');
-      return;
-    }
-
+    setError('');
     setLoading(true);
     try {
-      const queryParams = new URLSearchParams({
-        reportName: selectedReport,
-        ...(parameters.startDate && { startDate: parameters.startDate }),
-        ...(parameters.endDate && { endDate: parameters.endDate }),
-        ...(parameters.department && { department: parameters.department })
-      });
-
-      const response = await fetch(
-        `${API_BASE_URL}/generate-html?${queryParams}`
-      );
-
-      if (!response.ok) {
-        throw new Error('Failed to generate report');
-      }
-
+      const response = await handleApiCall('/Reports/generate-html');
       const blob = await response.blob();
+      
+      // Check if blob is valid
+      if (blob.size === 0) {
+        throw new Error('Received empty file from server');
+      }
+      
       downloadFile(blob, `${selectedReport}.html`);
     } catch (error) {
       console.error('Error:', error);
-      alert('Failed to generate HTML report');
+      setError(`HTML Export failed: ${error.message}`);
     } finally {
       setLoading(false);
     }
   };
 
   const handleGenerateImage = async () => {
-    if (!selectedReport) {
-      alert('Please select a report');
-      return;
-    }
-
+    setError('');
     setLoading(true);
     try {
-      const queryParams = new URLSearchParams({
-        reportName: selectedReport,
-        ...(parameters.startDate && { startDate: parameters.startDate }),
-        ...(parameters.endDate && { endDate: parameters.endDate }),
-        ...(parameters.department && { department: parameters.department })
-      });
-
-      const response = await fetch(
-        `${API_BASE_URL}/generate-image?${queryParams}`
-      );
-
-      if (!response.ok) {
-        throw new Error('Failed to generate image');
-      }
-
+      const response = await handleApiCall('/Reports/generate-image');
       const blob = await response.blob();
+      
+      if (blob.size === 0) {
+        throw new Error('Received empty image from server');
+      }
+      
       downloadFile(blob, `${selectedReport}.png`);
     } catch (error) {
       console.error('Error:', error);
-      alert('Failed to generate image');
+      setError(`Image Export failed: ${error.message}`);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleGeneratePdf = async () => {
+    setError('');
+    setLoading(true);
+    try {
+      const response = await handleApiCall('/FastReportToPDF/pdf');
+      const blob = await response.blob();
+      
+      if (blob.size === 0) {
+        throw new Error('Received empty PDF from server');
+      }
+      
+      downloadFile(blob, `${selectedReport}.pdf`);
+    } catch (error) {
+      console.error('Error:', error);
+      setError(`PDF Export failed: ${error.message}`);
+    } finally {
+      setLoading(false);
+      setShowExportMenu(false);
+    }
+  };
+
+  const handlePreviewPdf = async () => {
+    setError('');
+    setPdfLoading(true);
+    try {
+      const response = await handleApiCall('/FastReportToPDF/pdf');
+      const blob = await response.blob();
+      
+      if (blob.size === 0) {
+        throw new Error('Received empty PDF from server');
+      }
+      
+      // Create object URL for PDF preview
+      const url = URL.createObjectURL(blob);
+      setPdfUrl(url);
+      setPreviewHtml('');
+    } catch (error) {
+      console.error('Error:', error);
+      setError(`PDF Preview failed: ${error.message}`);
+    } finally {
+      setPdfLoading(false);
     }
   };
 
@@ -194,11 +278,60 @@ export default function FastReportViewer() {
 
   const clearPreview = () => {
     setPreviewHtml('');
+    if (pdfUrl) {
+      URL.revokeObjectURL(pdfUrl);
+      setPdfUrl('');
+    }
+    setError('');
   };
 
   const quickSelectReport = (reportId) => {
     setSelectedReport(reportId);
     setPreviewHtml('');
+    if (pdfUrl) {
+      URL.revokeObjectURL(pdfUrl);
+      setPdfUrl('');
+    }
+    setError('');
+  };
+
+  // Test the specific API endpoint
+  const testApiEndpoint = async () => {
+    if (!selectedReport) {
+      setError('Please select a report first');
+      return;
+    }
+
+    const apiReportName = getApiReportName(selectedReport);
+    const testUrl = `${API_BASE_URL}/Reports/generate-html?reportName=${encodeURIComponent(apiReportName)}`;
+    
+    console.log('Testing URL:', testUrl);
+    
+    try {
+      const response = await fetch(testUrl, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'include'
+      });
+      
+      console.log('Test Response:', {
+        status: response.status,
+        statusText: response.statusText,
+        ok: response.ok,
+        headers: Object.fromEntries(response.headers.entries())
+      });
+      
+      if (response.ok) {
+        const content = await response.text();
+        setError(`✅ API Test Successful! Response length: ${content.length} characters`);
+      } else {
+        const errorText = await response.text();
+        setError(`❌ API Test Failed: ${response.status} - ${errorText}`);
+      }
+    } catch (error) {
+      console.error('Test Failed:', error);
+      setError(`❌ API Test Failed: ${error.message}`);
+    }
   };
 
   return (
@@ -210,6 +343,34 @@ export default function FastReportViewer() {
           <ChevronRight className="w-1" />
           <span className="font-semibold text-blue-600">Reports</span>
         </div>
+
+        {/* Error Display */}
+        {error && (
+          <div className={`mb-4 border rounded-xl p-4 ${
+            error.includes('✅') 
+              ? 'bg-green-50 border-green-200' 
+              : 'bg-red-50 border-red-200'
+          }`}>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className={`w-3 h-3 rounded-full ${
+                  error.includes('✅') ? 'bg-green-500' : 'bg-red-500'
+                }`}></div>
+                <span className={`font-medium ${
+                  error.includes('✅') ? 'text-green-800' : 'text-red-800'
+                }`}>{error}</span>
+              </div>
+              <button
+                onClick={() => setError('')}
+                className={`${
+                  error.includes('✅') ? 'text-green-500' : 'text-red-500'
+                } hover:opacity-70`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Main Card */}
         <div className="bg-white rounded-2xl shadow-2xl overflow-hidden mb-6 border border-gray-100">
@@ -344,7 +505,7 @@ export default function FastReportViewer() {
                                     {report.name}
                                     {report.featured && <Star className="w-3 h-3 text-yellow-500 fill-current" />}
                                   </div>
-                                  <div className="text-xs text-gray-500 mt-1">{report.category}</div>
+                                  <div className="text-xs text-gray-500 mt-1">API: {report.apiName}</div>
                                 </div>
                                 <ChevronRight className={`w-4 h-4 text-gray-400 transition-transform ${
                                   selectedReport === report.id ? 'translate-x-0 text-blue-500' : 'group-hover:translate-x-1'
@@ -355,6 +516,29 @@ export default function FastReportViewer() {
                         </div>
                       </div>
                     ))}
+                  </div>
+                </div>
+
+                {/* Debug Section */}
+                <div className="border-t pt-6">
+                  <h3 className="text-sm font-semibold text-gray-700 mb-3 flex items-center gap-2">
+                    <div className="w-2 h-2 bg-purple-500 rounded-full"></div>
+                    Connection Tools
+                  </h3>
+                  <div className="space-y-2">
+                    <button
+                      onClick={testApiEndpoint}
+                      className="w-full flex items-center gap-3 p-3 rounded-xl bg-gradient-to-r from-purple-50 to-white border border-purple-200 hover:border-purple-300 transition-all group"
+                    >
+                      <Settings className="w-4 h-4 text-purple-500" />
+                      <span className="font-medium text-purple-600 text-sm">Test API Connection</span>
+                    </button>
+                    {selectedReport && (
+                      <div className="text-xs text-gray-600 p-2 bg-gray-50 rounded-lg">
+                        <div>Selected: {selectedReport}</div>
+                        <div>API Name: "{getApiReportName(selectedReport)}"</div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -402,7 +586,9 @@ export default function FastReportViewer() {
                           <h3 className="font-semibold text-blue-900">
                             {availableReports.find(r => r.id === selectedReport)?.name}
                           </h3>
-                          <p className="text-blue-700 text-sm">Configure parameters and generate report</p>
+                          <p className="text-blue-700 text-sm">
+                            API Name: "{getApiReportName(selectedReport)}"
+                          </p>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -477,7 +663,7 @@ export default function FastReportViewer() {
                 </div>
 
                 {/* Enhanced Action Buttons */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
                   <button
                     onClick={handlePreview}
                     disabled={previewLoading || !selectedReport}
@@ -488,7 +674,20 @@ export default function FastReportViewer() {
                     ) : (
                       <Eye className="w-6 h-6 group-hover:scale-110 transition-transform" />
                     )}
-                    <span className="font-semibold text-sm">Preview</span>
+                    <span className="font-semibold text-sm">HTML Preview</span>
+                  </button>
+
+                  <button
+                    onClick={handlePreviewPdf}
+                    disabled={pdfLoading || !selectedReport}
+                    className="flex flex-col items-center gap-2 p-4 bg-gradient-to-r from-red-600 to-red-700 text-white rounded-xl hover:from-red-700 hover:to-red-800 disabled:from-gray-400 disabled:to-gray-500 disabled:cursor-not-allowed transition-all shadow-lg hover:shadow-xl active:scale-95 group"
+                  >
+                    {pdfLoading ? (
+                      <Loader2 className="w-6 h-6 animate-spin" />
+                    ) : (
+                      <PdfIcon className="w-6 h-6 group-hover:scale-110 transition-transform" />
+                    )}
+                    <span className="font-semibold text-sm">PDF Preview</span>
                   </button>
 
                   <div className="relative">
@@ -521,13 +720,20 @@ export default function FastReportViewer() {
                           <Image className="w-4 h-4 text-purple-600" />
                           <span>Export as Image</span>
                         </button>
+                        <button
+                          onClick={handleGeneratePdf}
+                          className="w-full px-4 py-3 text-left hover:bg-gray-50 transition-colors flex items-center gap-3 border-t border-gray-100"
+                        >
+                          <PdfIcon className="w-4 h-4 text-red-600" />
+                          <span>Export as PDF</span>
+                        </button>
                       </div>
                     )}
                   </div>
 
                   <button
                     onClick={clearPreview}
-                    disabled={!previewHtml}
+                    disabled={!previewHtml && !pdfUrl}
                     className="flex flex-col items-center gap-2 p-4 bg-gradient-to-r from-gray-600 to-gray-700 text-white rounded-xl hover:from-gray-700 hover:to-gray-800 disabled:from-gray-400 disabled:to-gray-500 disabled:cursor-not-allowed transition-all shadow-lg hover:shadow-xl active:scale-95 group"
                   >
                     <X className="w-6 h-6 group-hover:scale-110 transition-transform" />
@@ -548,11 +754,12 @@ export default function FastReportViewer() {
                     </div>
                     <div className="flex-1">
                       <h4 className="font-semibold text-yellow-800 text-sm mb-1">
-                        Free Version Information
+                        API Information
                       </h4>
                       <p className="text-yellow-700 text-xs leading-relaxed">
-                        This version supports HTML, PNG, JPEG, GIF, BMP, TIFF, and EMF exports. 
-                        PDF export and advanced features require a paid plugin or commercial version.
+                        Using endpoints: /Reports/generate-html and /FastReportToPDF/pdf
+                        <br />
+                        Report names are sent with spaces (e.g., "Sales Report")
                       </p>
                     </div>
                   </div>
@@ -563,7 +770,7 @@ export default function FastReportViewer() {
         </div>
 
         {/* Enhanced Preview Area */}
-        {previewHtml && (
+        {(previewHtml || pdfUrl) && (
           <div className="bg-white rounded-2xl shadow-2xl overflow-hidden border border-gray-100">
             <div className="bg-gradient-to-r from-gray-100 to-gray-200 px-6 py-4 border-b flex justify-between items-center">
               <div className="flex items-center gap-3">
@@ -573,6 +780,16 @@ export default function FastReportViewer() {
                 <span className="px-3 py-1 bg-blue-100 text-blue-700 rounded-full text-sm font-medium">
                   {availableReports.find(r => r.id === selectedReport)?.name}
                 </span>
+                {pdfUrl && (
+                  <span className="px-3 py-1 bg-red-100 text-red-700 rounded-full text-sm font-medium">
+                    PDF Format
+                  </span>
+                )}
+                {previewHtml && (
+                  <span className="px-3 py-1 bg-green-100 text-green-700 rounded-full text-sm font-medium">
+                    HTML Format
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-sm text-gray-600">Ready to export</span>
@@ -585,11 +802,22 @@ export default function FastReportViewer() {
               </div>
             </div>
             <div className="p-6">
-              <div
-                className="border-2 border-dashed border-gray-300 rounded-xl overflow-auto bg-white min-h-[500px] shadow-inner"
-                style={{ maxHeight: '700px' }}
-                dangerouslySetInnerHTML={{ __html: previewHtml }}
-              />
+              {previewHtml && (
+                <div
+                  className="border-2 border-dashed border-gray-300 rounded-xl overflow-auto bg-white min-h-[500px] shadow-inner"
+                  style={{ maxHeight: '700px' }}
+                  dangerouslySetInnerHTML={{ __html: previewHtml }}
+                />
+              )}
+              {pdfUrl && (
+                <div className="border-2 border-dashed border-gray-300 rounded-xl overflow-auto bg-white min-h-[500px] shadow-inner">
+                  <iframe
+                    src={pdfUrl}
+                    className="w-full h-[600px]"
+                    title="PDF Preview"
+                  />
+                </div>
+              )}
             </div>
           </div>
         )}
