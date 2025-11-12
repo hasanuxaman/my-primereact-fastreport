@@ -225,7 +225,7 @@ export default function FastReportViewer() {
     setError('');
     setLoading(true);
     try {
-      const response = await handleApiCall('/FastReportToPDF/pdf');
+      const response = await handleApiCall('/FastReportToPDF/pdf-physical');
       const blob = await response.blob();
       
       if (blob.size === 0) {
@@ -246,7 +246,7 @@ export default function FastReportViewer() {
     setError('');
     setPdfLoading(true);
     try {
-      const response = await handleApiCall('/FastReportToPDF/pdf');
+      const response = await handleApiCall('/FastReportToPDF/pdf-physical');
       const blob = await response.blob();
       
       if (blob.size === 0) {
